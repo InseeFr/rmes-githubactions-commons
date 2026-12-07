@@ -78,26 +78,14 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-java@v5
-      with:
-        java-version: ${{ inputs.java-version }}
-        distribution: ${{ inputs.java-distribution }}
-        cache: maven
-
-    - name: Read the current version
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-read@main
       id: current
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      env:
-        MODULE: ${{ inputs.module }}
-      run: |
-        set -euo pipefail
-        pl=()
-        if [ -n "$MODULE" ]; then
-          pl=(-pl "$MODULE")
-        fi
-        echo "version=$(./mvnw -q help:evaluate -Dexpression=project.version "${pl[@]}" -DforceStdout)" >> "$GITHUB_OUTPUT"
-        echo "manifest=${MODULE:+$MODULE/}pom.xml" >> "$GITHUB_OUTPUT"
+      with:
+        ecosystem: maven
+        module: ${{ inputs.module }}
+        working-directory: ${{ inputs.working-directory }}
+        java-version: ${{ inputs.java-version }}
+        java-distribution: ${{ inputs.java-distribution }}
 
     - uses: InseeFr/rmes-githubactions-commons/.github/actions/release-next-version@main
       id: next
@@ -108,25 +96,16 @@ runs:
         manifest: ${{ steps.current.outputs.manifest }}
         release-branch: ${{ inputs.release-branch }}
 
-    - name: Write the next version
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-write@main
       # An action input is always a string: `!inputs.dry_run` would read the
       # non-empty string "false" as true and never run this step.
       if: ${{ inputs.dry_run != 'true' }}
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      env:
-        MODULE: ${{ inputs.module }}
-        VERSIONS_PLUGIN: ${{ inputs.versions-plugin }}
-        NEXT: ${{ steps.next.outputs.next }}
-      run: |
-        set -euo pipefail
-        pl=()
-        if [ -n "$MODULE" ]; then
-          # -pl: only the application module's version is touched, not the parent's.
-          pl=(-pl "$MODULE")
-        fi
-        ./mvnw -q "$VERSIONS_PLUGIN:set" "${pl[@]}" \
-          -DnewVersion="$NEXT" -DgenerateBackupPoms=false
+      with:
+        ecosystem: maven
+        version: ${{ steps.next.outputs.next }}
+        module: ${{ inputs.module }}
+        working-directory: ${{ inputs.working-directory }}
+        versions-plugin: ${{ inputs.versions-plugin }}
 
     - uses: InseeFr/rmes-githubactions-commons/.github/actions/release-publish@main
       if: ${{ inputs.dry_run != 'true' }}

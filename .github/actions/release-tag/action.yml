@@ -1,0 +1,88 @@
+name: Release - tag
+description: Tags the version the manifest already declares on the checked-out HEAD and creates the GitHub release — no bump, no commit
+
+inputs:
+  kind:
+    description: "prerelease or release"
+    required: false
+    default: release
+  ecosystem:
+    description: "maven or node. Empty = deduced from the manifest sitting in the working directory"
+    required: false
+    default: ''
+  module:
+    description: "maven only: module carrying the application version (-pl). Empty = root pom"
+    required: false
+    default: ''
+  working-directory:
+    description: "Directory holding the manifest, when it is not the repository root"
+    required: false
+    default: '.'
+  java-version:
+    description: "maven only: JDK running the maven commands"
+    required: false
+    default: '25'
+  java-distribution:
+    description: "maven only: JDK distribution"
+    required: false
+    default: corretto
+  release-token:
+    description: >-
+      PAT used to create the release. Without it the release is created with
+      github-token, and GitHub then refuses to start the workflows that listen to
+      the `release` event.
+    required: false
+    default: ''
+  github-token:
+    description: "Token used to create the release when no PAT is given"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: "Version that was tagged and released"
+    value: ${{ steps.read.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-read@main
+      id: read
+      with:
+        ecosystem: ${{ inputs.ecosystem }}
+        module: ${{ inputs.module }}
+        working-directory: ${{ inputs.working-directory }}
+        java-version: ${{ inputs.java-version }}
+        java-distribution: ${{ inputs.java-distribution }}
+
+    - name: Check the version
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        VERSION: ${{ steps.read.outputs.version }}
+        MANIFEST: ${{ steps.read.outputs.manifest }}
+      run: |
+        set -euo pipefail
+        case "$KIND" in
+          prerelease | release) ;;
+          *) echo "::error::kind must be prerelease or release, got '$KIND'"; exit 1 ;;
+        esac
+        if [ "$KIND" = "release" ] && [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::$MANIFEST declares '$VERSION': a final release is tagged x.y.z"
+          exit 1
+        fi
+        if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+          echo "::error::tag $VERSION already exists: bump $MANIFEST first"
+          exit 1
+        fi
+        echo "Tagging \`$VERSION\` (*$KIND*) on \`$(git rev-parse --short HEAD)\`, as declared by $MANIFEST." >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/release-publish@main
+      with:
+        kind: ${{ inputs.kind }}
+        version: ${{ steps.read.outputs.version }}
+        manifest: ${{ steps.read.outputs.manifest }}
+        working-directory: ${{ inputs.working-directory }}
+        commit: 'false'
+        release-token: ${{ inputs.release-token }}
+        github-token: ${{ inputs.github-token }}

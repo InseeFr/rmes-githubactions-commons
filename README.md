@@ -10,6 +10,9 @@ and quality plumbing is not copied into every Java and JavaScript repository.
 | [`prepare-release`](.github/actions/prepare-release/action.yml) | Kept for existing callers: deduces Maven or Node from the manifest and hands over to one of the two actions above. |
 | [`release-next-version`](.github/actions/release-next-version/action.yml) | The ecosystem-agnostic half of the two `prepare-release-*` actions before the bump: branch rules, `-rcN` arithmetic, existing tag. Called by them, not directly. |
 | [`release-publish`](.github/actions/release-publish/action.yml) | The half after the bump: commit, tag, push, GitHub release. Called by the two `prepare-release-*` actions, not directly. |
+| [`bump-version`](.github/actions/bump-version/action.yml) | On a pull request branch, writes the patch after the target branch's version into the manifest (`pom.xml` or `package.json`), commits and pushes it. No tag, no release. |
+| [`release-tag`](.github/actions/release-tag/action.yml) | Tags the version the manifest already declares on the checked-out HEAD and creates the GitHub release. No bump, no commit: only the tag is pushed. |
+| [`version-read`](.github/actions/version-read/action.yml) / [`version-write`](.github/actions/version-write/action.yml) | The only ecosystem-specific steps: read the version of a Maven or Node manifest, write one into it. Called by the actions above, not directly. |
 | [`docker-publish`](.github/actions/docker-publish/action.yml) | Builds the image of the release that fired the event and pushes it under the release tag, on ghcr.io or Docker Hub. |
 | [`quality-front`](.github/actions/quality-front/action.yml) | Installs a pnpm front-end, runs its linter, type checker, dead-code and copy-paste checks and unit tests, builds it, then scans it with Sonar when given a token. Starts with `quality`. |
 | [`quality-back`](.github/actions/quality-back/action.yml) | Same for a Maven back-end: `quality`, the copy-paste check, then the JDK and the build with its tests. Called by Bauhaus-Back-Office. |
@@ -131,6 +134,97 @@ Output: `version`, the version that was tagged.
 - **A `concurrency` block**, if two runs must not overlap. An action cannot
   declare one — that is a property of the workflow.
 - **The `mvnw` wrapper**, for a Maven project: the action calls `./mvnw`.
+
+## bump-version
+
+Runs on a pull request. Reads the version the manifest declares on the branch
+the pull request targets (`x.y.z`), and writes `x.y.z+1` on the pull request
+branch, in a `chore: x.y.z+1` commit pushed to that branch. Nothing is tagged,
+nothing is released: the version reaches the target branch with the merge of the
+pull request, so a protected branch is never pushed to.
+
+Idempotent: when the branch already declares `x.y.z+1`, nothing is pushed. When
+the target branch moved on in between (another pull request merged with the same
+bump), a new run computes the patch after it.
+
+Maven or Node, deduced from the manifest like `prepare-release`, or named by the
+`ecosystem` input.
+
+```yaml
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: InseeFr/rmes-githubactions-commons/.github/actions/bump-version@main
+        id: bump
+```
+
+### Inputs
+
+| Input | Required | Default | |
+| --- | --- | --- | --- |
+| `base-ref` | no | `${{ github.base_ref }}` | Branch whose version is incremented. |
+| `branch` | no | `${{ github.head_ref }}` | Branch the bump commit is pushed to. |
+| `ecosystem` | no | *empty* | `maven` or `node`. Empty = deduced from the manifest. |
+| `module` | no | *empty* | Maven only. Module carrying the application version (`-pl`). |
+| `working-directory` | no | `.` | Directory holding the manifest. |
+| `java-version` | no | `25` | Maven only. |
+| `java-distribution` | no | `corretto` | Maven only. |
+| `versions-plugin` | no | `org.codehaus.mojo:versions-maven-plugin:2.19.1` | Maven only. |
+
+Outputs: `version`, the version the branch declares after the run, and `pushed`,
+`true` when a bump commit was pushed.
+
+### What the caller must provide
+
+- **The checkout of the pull request branch** (`ref: ${{ github.head_ref }}`),
+  not the merge commit `actions/checkout` takes by default on `pull_request`.
+- **`permissions: contents: write`** on the job.
+- **The checks of the new commit.** Pushed with `GITHUB_TOKEN`, the commit starts
+  no workflow, so the required checks of a protected branch never report on it.
+  Either push with a PAT or an app token (checkout `token:`), or dispatch the
+  workflows carrying those checks on the branch when `pushed` is `true`
+  (`gh workflow run <workflow> --ref <branch>`, `permissions: actions: write`).
+
+## release-tag
+
+Tags the version the manifest declares on the checked-out HEAD, then creates the
+GitHub release. Nothing is bumped and nothing is committed: only the tag is
+pushed, which a ruleset protecting the branch does not block. Meant for a
+repository whose version is already bumped in the pull requests (`bump-version`).
+
+Refused when the tag already exists, and, for `kind: release`, when the version
+is not `x.y.z`.
+
+```yaml
+      - uses: actions/checkout@v7
+      - uses: InseeFr/rmes-githubactions-commons/.github/actions/release-tag@main
+        with:
+          release-token: ${{ secrets.RELEASE_TOKEN }}
+```
+
+### Inputs
+
+| Input | Required | Default | |
+| --- | --- | --- | --- |
+| `kind` | no | `release` | `prerelease` or `release`. |
+| `ecosystem` | no | *empty* | `maven` or `node`. Empty = deduced from the manifest. |
+| `module` | no | *empty* | Maven only. |
+| `working-directory` | no | `.` | Directory holding the manifest. |
+| `java-version` | no | `25` | Maven only. |
+| `java-distribution` | no | `corretto` | Maven only. |
+| `release-token` | no | *empty* | PAT creating the release, as for `prepare-release`. |
+| `github-token` | no | `${{ github.token }}` | Used when no `release-token` is given. |
+
+Output: `version`, the version that was tagged.
+
+`release-publish` gained the optional `commit` input for it: `'false'` tags HEAD
+as it is and pushes the tag alone.
 
 ## docker-publish
 
@@ -512,8 +606,8 @@ Inputs are always strings, including the ones a caller writes as booleans: test
 them with `!= 'true'`, never with `!`, which reads the non-empty string `false`
 as true.
 
-Adding an ecosystem (gradle, poetry, cargo…) means a new
-`prepare-release-<ecosystem>` with two steps of its own — read the current
-version, write the next one — around `release-next-version` and
-`release-publish`; then one line to the table above. Wiring it into the legacy `prepare-release` is not needed: only the
+Adding an ecosystem (gradle, poetry, cargo…) means a new branch in
+`version-read` (detection and reading) and in `version-write`, which every
+version action goes through, and a new `prepare-release-<ecosystem>` around
+`release-next-version` and `release-publish`; then one line to the table above. Wiring it into the legacy `prepare-release` is not needed: only the
 existing callers go through it.

@@ -1,0 +1,53 @@
+name: Version - write
+description: Writes a version into a Maven or Node manifest
+
+inputs:
+  ecosystem:
+    description: "maven or node, as given by version-read"
+    required: true
+  version:
+    description: "Version to write"
+    required: true
+  module:
+    description: "maven only: module carrying the application version (-pl). Empty = root pom"
+    required: false
+    default: ''
+  working-directory:
+    description: "Directory holding the manifest, when it is not the repository root"
+    required: false
+    default: '.'
+  versions-plugin:
+    description: "maven only: plugin coordinates used to set the version"
+    required: false
+    default: org.codehaus.mojo:versions-maven-plugin:2.19.1
+
+runs:
+  using: composite
+  steps:
+    - name: Write the version
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+        MODULE: ${{ inputs.module }}
+        VERSIONS_PLUGIN: ${{ inputs.versions-plugin }}
+        NEXT: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "$ECOSYSTEM" in
+          node)
+            npm pkg set version="$NEXT"
+            ;;
+          maven)
+            pl=()
+            if [ -n "$MODULE" ]; then
+              pl=(-pl "$MODULE")
+            fi
+            ./mvnw -q "$VERSIONS_PLUGIN:set" "${pl[@]}" \
+              -DnewVersion="$NEXT" -DgenerateBackupPoms=false
+            ;;
+          *)
+            echo "::error::ecosystem must be maven or node, got '$ECOSYSTEM'"
+            exit 1
+            ;;
+        esac

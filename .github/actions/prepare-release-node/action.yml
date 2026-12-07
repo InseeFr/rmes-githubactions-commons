@@ -63,13 +63,11 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Read the current version
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-read@main
       id: current
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      run: |
-        set -euo pipefail
-        echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+      with:
+        ecosystem: node
+        working-directory: ${{ inputs.working-directory }}
 
     - uses: InseeFr/rmes-githubactions-commons/.github/actions/release-next-version@main
       id: next
@@ -80,17 +78,14 @@ runs:
         manifest: package.json
         release-branch: ${{ inputs.release-branch }}
 
-    - name: Write the next version
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-write@main
       # An action input is always a string: `!inputs.dry_run` would read the
       # non-empty string "false" as true and never run this step.
       if: ${{ inputs.dry_run != 'true' }}
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
-      env:
-        NEXT: ${{ steps.next.outputs.next }}
-      run: |
-        set -euo pipefail
-        npm pkg set version="$NEXT"
+      with:
+        ecosystem: node
+        version: ${{ steps.next.outputs.next }}
+        working-directory: ${{ inputs.working-directory }}
 
     - uses: InseeFr/rmes-githubactions-commons/.github/actions/release-publish@main
       if: ${{ inputs.dry_run != 'true' }}

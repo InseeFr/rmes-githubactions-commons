@@ -1,0 +1,134 @@
+name: Bump version
+description: Writes the patch after the target branch's version into the manifest of a pull request branch, commits and pushes it — no tag, no release
+
+inputs:
+  base-ref:
+    description: "Branch the pull request targets; its manifest holds the x.y.z version to increment"
+    required: false
+    default: ${{ github.base_ref }}
+  branch:
+    description: "Pull request branch the bump commit is pushed to"
+    required: false
+    default: ${{ github.head_ref }}
+  ecosystem:
+    description: "maven or node. Empty = deduced from the manifest sitting in the working directory"
+    required: false
+    default: ''
+  module:
+    description: "maven only: module carrying the application version (-pl). Empty = root pom"
+    required: false
+    default: ''
+  working-directory:
+    description: "Directory holding the manifest, when it is not the repository root"
+    required: false
+    default: '.'
+  java-version:
+    description: "maven only: JDK running the maven commands"
+    required: false
+    default: '25'
+  java-distribution:
+    description: "maven only: JDK distribution"
+    required: false
+    default: corretto
+  versions-plugin:
+    description: "maven only: plugin coordinates used to set the version"
+    required: false
+    default: org.codehaus.mojo:versions-maven-plugin:2.19.1
+
+outputs:
+  version:
+    description: "Version the branch declares after the run"
+    value: ${{ steps.next.outputs.version }}
+  pushed:
+    description: "'true' when a bump commit was pushed, 'false' when the branch already carried the version"
+    value: ${{ steps.push.outputs.pushed || 'false' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check out the target branch beside the workspace
+      id: base
+      shell: bash
+      env:
+        BASE: ${{ inputs.base-ref }}
+        BRANCH: ${{ inputs.branch }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        if [ -z "$BASE" ] || [ -z "$BRANCH" ]; then
+          echo "::error::base-ref and branch are required outside a pull_request event"
+          exit 1
+        fi
+        git fetch --no-tags --depth=1 origin "refs/heads/$BASE"
+        dir="$RUNNER_TEMP/bump-version-base"
+        git worktree add --detach "$dir" FETCH_HEAD
+        echo "working-directory=$dir/$WORKING_DIRECTORY" >> "$GITHUB_OUTPUT"
+
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-read@main
+      id: base-version
+      with:
+        ecosystem: ${{ inputs.ecosystem }}
+        module: ${{ inputs.module }}
+        working-directory: ${{ steps.base.outputs.working-directory }}
+        java-version: ${{ inputs.java-version }}
+        java-distribution: ${{ inputs.java-distribution }}
+
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-read@main
+      id: current
+      with:
+        ecosystem: ${{ steps.base-version.outputs.ecosystem }}
+        module: ${{ inputs.module }}
+        working-directory: ${{ inputs.working-directory }}
+        setup-java: 'false'
+
+    - name: Compute the next patch
+      id: next
+      shell: bash
+      env:
+        BASE: ${{ inputs.base-ref }}
+        BRANCH: ${{ inputs.branch }}
+        BASE_VERSION: ${{ steps.base-version.outputs.version }}
+        CURRENT: ${{ steps.current.outputs.version }}
+        MANIFEST: ${{ steps.current.outputs.manifest }}
+        BASE_DIR: ${{ runner.temp }}/bump-version-base
+      run: |
+        set -euo pipefail
+        git worktree remove --force "$BASE_DIR"
+        if [[ ! "$BASE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+          echo "::error::$MANIFEST on $BASE declares '$BASE_VERSION', not x.y.z"
+          exit 1
+        fi
+        next="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$(( BASH_REMATCH[3] + 1 ))"
+        echo "version=$next" >> "$GITHUB_OUTPUT"
+        if [ "$CURRENT" = "$next" ]; then
+          echo "bump=false" >> "$GITHUB_OUTPUT"
+          echo "\`$BRANCH\` already at \`$next\` (\`$BASE\`: \`$BASE_VERSION\`): nothing to bump." >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "bump=true" >> "$GITHUB_OUTPUT"
+          echo "\`$CURRENT\` → \`$next\` on \`$BRANCH\` (\`$BASE\`: \`$BASE_VERSION\`)." >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - uses: InseeFr/rmes-githubactions-commons/.github/actions/version-write@main
+      if: ${{ steps.next.outputs.bump == 'true' }}
+      with:
+        ecosystem: ${{ steps.base-version.outputs.ecosystem }}
+        version: ${{ steps.next.outputs.version }}
+        module: ${{ inputs.module }}
+        working-directory: ${{ inputs.working-directory }}
+        versions-plugin: ${{ inputs.versions-plugin }}
+
+    - name: Commit and push
+      id: push
+      if: ${{ steps.next.outputs.bump == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        NEXT: ${{ steps.next.outputs.version }}
+        BRANCH: ${{ inputs.branch }}
+      run: |
+        set -euo pipefail
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git commit -am "chore: $NEXT"
+        git push origin "HEAD:refs/heads/$BRANCH"
+        echo "pushed=true" >> "$GITHUB_OUTPUT"

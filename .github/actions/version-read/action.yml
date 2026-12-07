@@ -1,0 +1,98 @@
+name: Version - read
+description: Reads the version a Maven or Node manifest declares
+
+inputs:
+  ecosystem:
+    description: "maven or node. Empty = deduced from the manifest sitting in the working directory"
+    required: false
+    default: ''
+  module:
+    description: "maven only: module carrying the application version (-pl). Empty = root pom"
+    required: false
+    default: ''
+  working-directory:
+    description: "Directory holding the manifest, when it is not the repository root"
+    required: false
+    default: '.'
+  setup-java:
+    description: "maven only: 'false' when a JDK is already set up in the job"
+    required: false
+    default: 'true'
+  java-version:
+    description: "maven only: JDK running the maven commands"
+    required: false
+    default: '25'
+  java-distribution:
+    description: "maven only: JDK distribution"
+    required: false
+    default: corretto
+
+outputs:
+  version:
+    description: "Version the manifest declares"
+    value: ${{ steps.read.outputs.version }}
+  manifest:
+    description: "Manifest the version was read from, relative to the working directory"
+    value: ${{ steps.read.outputs.manifest }}
+  ecosystem:
+    description: "maven or node"
+    value: ${{ steps.detect.outputs.ecosystem }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect the ecosystem
+      id: detect
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        OVERRIDE: ${{ inputs.ecosystem }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+        if [ -n "$OVERRIDE" ]; then
+          ecosystem="$OVERRIDE"
+          case "$ecosystem" in
+            maven | node) ;;
+            *) echo "::error::ecosystem must be maven or node, got '$ecosystem'"; exit 1 ;;
+          esac
+        elif [ -f pom.xml ] && [ -f package.json ]; then
+          echo "::error::both pom.xml and package.json sit in $WORKING_DIRECTORY: set the ecosystem input to maven or node"
+          exit 1
+        elif [ -f pom.xml ]; then
+          ecosystem=maven
+        elif [ -f package.json ]; then
+          ecosystem=node
+        else
+          echo "::error::neither pom.xml nor package.json in $WORKING_DIRECTORY"
+          exit 1
+        fi
+        echo "ecosystem=$ecosystem" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/setup-java@v5
+      if: ${{ steps.detect.outputs.ecosystem == 'maven' && inputs.setup-java == 'true' }}
+      with:
+        java-version: ${{ inputs.java-version }}
+        distribution: ${{ inputs.java-distribution }}
+        cache: maven
+
+    - name: Read the version
+      id: read
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ECOSYSTEM: ${{ steps.detect.outputs.ecosystem }}
+        MODULE: ${{ inputs.module }}
+      run: |
+        set -euo pipefail
+        if [ "$ECOSYSTEM" = "node" ]; then
+          echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+          echo "manifest=package.json" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        pl=()
+        if [ -n "$MODULE" ]; then
+          pl=(-pl "$MODULE")
+        fi
+        echo "version=$(./mvnw -q help:evaluate -Dexpression=project.version "${pl[@]}" -DforceStdout)" >> "$GITHUB_OUTPUT"
+        echo "manifest=${MODULE:+$MODULE/}pom.xml" >> "$GITHUB_OUTPUT"
