@@ -172,7 +172,7 @@ runs:
       if: ${{ inputs.sonar-token != '' && github.actor != 'dependabot[bot]' }}
       # sonarcloud-github-action is deprecated in favour of this one, which targets
       # SonarQube Cloud through `sonar.host.url` (sonar-project.properties).
-      uses: SonarSource/sonarqube-scan-action@v8
+      uses: SonarSource/sonarqube-scan-action@v9
       with:
         projectBaseDir: ${{ inputs.working-directory }}
       env:
